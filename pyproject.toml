@@ -9,7 +9,7 @@ description = "Typed, zero-dependency Python client for the OnlineProxy API: buy
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "on-org", email = "suppport@onlinesim.ru" }]
+authors = [{ name = "on-org", email = "support@onlinesim.ru" }]
 keywords = ["proxy", "mobile proxy", "onlineproxy", "rotating proxy", "4g proxy", "socks5"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
