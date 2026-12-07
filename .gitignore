@@ -1,0 +1,22 @@
+.DS_Store
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pypirc
+.env
+
+# docs site (standalone package in docs/)
+/docs/node_modules
+/docs/.nuxt
+/docs/.output
+/docs/.data
+/docs/dist
