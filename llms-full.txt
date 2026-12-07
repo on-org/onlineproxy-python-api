@@ -1,0 +1,746 @@
+# Account
+
+All methods can raise `AuthError`, `BannedError`, `RateLimitError` and `TransportError`.
+
+## payment
+
+Money and bonus balances.
+
+```python
+def payment() -> Balances  # {"payment": Payment | None, "bonus": Bonus | None}
+```
+
+`Payment`: `{id, id_user, spent, income_usd, income_now, created_at, updated_at, balance}` — the amounts are JSON **numbers** here, unlike everywhere else. `Bonus`: `{id, user_id, balance, created_at, updated_at}` with `balance` a decimal string; `None` until the first bonus. For the money balance as a string use [`client.balance()`](https://on-org.github.io/onlineproxy-python-api/client#balance).
+
+```python
+balances = client.account.payment()
+print(balances["payment"], balances["bonus"])
+```
+
+## check_balance
+
+Whether the balances cover `count` proxies at `price` each, and how the payment would be split (bonus balance first).
+
+```python
+def check_balance(price: str, count: int) -> BalanceCheck
+```
+
+| Param   | Type  | Description              |
+| ------- | ----- | ------------------------ |
+| `price` | `str` | Price of one proxy, USD. |
+| `count` | `int` | 1–10.                    |
+
+`BalanceCheck`: `{enough, lack, bonus_usage, bonus_left, bonus_credit, balance_usage, balance_left}`, amounts as decimal strings.
+
+```python
+check = client.account.check_balance("2.50", 3)
+if not check["enough"]:
+    print(f"top up {check['lack']} USD")
+```
+
+Errors: `ValidationError`, `ApiError` with `status` 200 for a billing error (`Payment not found!`).
+
+## periods
+
+Rental periods in days. Deprecated by the server: prefer [`sale.pools()`](https://on-org.github.io/onlineproxy-python-api/sale#pools).
+
+```python
+def periods() -> list[int]
+```
+
+```python
+periods = client.account.periods()  # [1, 7, 14, 30]
+```
+
+## fee
+
+The service fee included in catalog prices: `percent` of the price, at least `min`. Purchases below `min` are refused.
+
+```python
+def fee() -> Fee  # {"percent": float, "min": str}
+```
+
+```python
+fee = client.account.fee()
+print(fee["percent"], fee["min"])
+```
+
+
+# Changelog
+
+The full history is in [CHANGELOG.md](https://github.com/on-org/onlineproxy-python-api/blob/main/CHANGELOG.md){rel="&#x22;nofollow&#x22;"}.
+
+## 1.0.0
+
+First release.
+
+- One client, `OnlineProxy(api_key)`, with four sections: `client.client` (Client API), `client.sale`, `client.orders`, `client.account` — the whole buyer API.
+- Results are `TypedDict`s that follow the OpenAPI specs; money stays a decimal string.
+- Typed errors by HTTP status: `ApiError`, `AuthError`, `BannedError`, `NotFoundError`, `ValidationError`, `RateLimitError` (`retry_after`), `TransportError`.
+- Zero runtime dependencies (standard library `urllib`), Python 3.9+.
+- `MockOnlineProxy`, an offline fake of the API for your tests — see [Testing](https://on-org.github.io/onlineproxy-python-api/testing).
+
+
+# Client API
+
+The Client API (`https://onlineproxy.io/api/client/v1`) is the minimal integration: check prices, buy one proxy, manage it. A proxy here is the same object as an order in [`client.orders`](https://on-org.github.io/onlineproxy-python-api/orders): `proxy["id"]` works there too.
+
+`ProxyFilter`: `{"geo_country"?, "geo_region"?, "geo_city"?, "geo_operator"?, "type"?: ["private" | "shared"], "protocol"?: ["http" | "socks5"]}` — lists, empty or absent = any value.
+
+`Proxy`: `{id, login, password, protocol, host, port, geo_country, geo_city, geo_operator, private, rotate_ip_url, rotate_ip_freq, rotate_ip_freq_options, city_rotation, rotate_city_freq, start_at, stop_at}`. `login`/`password`/`geo_city`/`geo_operator` may be `None`; `rotate_ip_url` is `None` when the IP cannot be rotated on demand.
+
+All methods can raise `AuthError` (401), `BannedError` (456), `RateLimitError` (429, 60 requests per minute) and `TransportError`.
+
+## balance
+
+Account balance in USD.
+
+```python
+def balance() -> Balance  # {"balance": str}
+```
+
+`balance` is a decimal string with 2 decimals, negative when below zero.
+
+```python
+balance = client.client.balance()["balance"]  # '97.50'
+```
+
+## filters
+
+Filter values of the proxies available for purchase under the given filters.
+
+```python
+def filters(filters: ProxyFilter | None = None) -> AvailableFilters
+```
+
+`AvailableFilters`: `{geo_country: [str | None], geo_region: [str | None], geo_city: [{geo_city, geo_country}], geo_operator: [{geo_operator, geo_country}], type, protocol}`. The server may send any list as an object with numeric keys (`{"0": "RU", "2": "BG"}`); the client always returns lists, in order.
+
+```python
+cities = client.client.filters({"geo_country": ["DE"]})["geo_city"]
+```
+
+Errors: `ValidationError` for malformed filters.
+
+## tariffs
+
+Purchase periods under the filters with their current minimum price.
+
+```python
+def tariffs(filters: ProxyFilter | None = None) -> list[Tariff]  # [{"period": int, "price": str}]
+```
+
+`[]` when nothing is available. Pass `period` and `price` unchanged to `order`.
+
+```python
+tariffs = client.client.tariffs({"geo_country": ["DE"], "type": ["private"]})
+```
+
+## order
+
+Buys one proxy and charges the balance. Not idempotent: each call buys a new proxy.
+
+```python
+def order(*, period: int, price: str, filters: OrderFilter | None = None) -> Proxy
+```
+
+| Param     | Type          | Description                                                                                                                   |
+| --------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `filters` | `OrderFilter` | `ProxyFilter` plus `"city_rotation": bool` (`True` — only proxies with city rotation). Use the same filters as for `tariffs`. |
+| `period`  | `int`         | Days, a `period` of `tariffs()`.                                                                                              |
+| `price`   | `str`         | Must equal the current `price` of that period for the same filters (higher too is refused).                                   |
+
+```python
+proxy = client.client.order(filters={"geo_country": ["DE"]}, period=1, price="2.50")
+```
+
+Errors: `ApiError` 400 `No proxies available to order` (nothing matches, or the price is not the current one) or `Low Balance`; `ValidationError` (a missing period, a price that is not a string).
+
+## proxies
+
+Your proxies, without pagination, in no guaranteed order.
+
+```python
+def proxies(*, expired: bool | None = None) -> list[Proxy]
+```
+
+Default: active proxies. `expired=True`: only finished ones (expired or refunded). Proxies of auto-renewal orders that have not started are in neither list.
+
+```python
+active = client.client.proxies()
+finished = client.client.proxies(expired=True)
+```
+
+## proxy
+
+One proxy, in any state.
+
+```python
+def proxy(id: int, /) -> Proxy
+```
+
+```python
+proxy = client.client.proxy(id)
+```
+
+Errors: `NotFoundError`, `AuthError` 403 (another account's proxy).
+
+## update_proxy
+
+Changes the automatic IP and city rotation frequency. `0` disables it.
+
+```python
+def update_proxy(id: int, /, *, rotate_ip_freq: int | None = None, rotate_city_freq: Literal[0, 2, 8, 12, 24] | None = None) -> Proxy
+```
+
+| Param              | Type                  | Description                                    |
+| ------------------ | --------------------- | ---------------------------------------------- |
+| `rotate_ip_freq`   | `int`                 | Minutes, 0–60. Non-zero needs `rotate_ip_url`. |
+| `rotate_city_freq` | `0 | 2 | 8 | 12 | 24` | Hours. Non-zero needs `city_rotation`.         |
+
+```python
+proxy = client.client.update_proxy(id, rotate_ip_freq=5)
+```
+
+Errors: `ValidationError` (out of range, unsupported rotation), `ApiError` 400 `Proxy expired.`, `NotFoundError`.
+
+## rotate_city
+
+Queues a change of the proxy server within the same city. Once per 180 s per proxy.
+
+```python
+def rotate_city(id: int, /) -> bool  # True
+```
+
+```python
+client.client.rotate_city(id)
+```
+
+Errors: `RateLimitError` (cooldown; `retry_after` holds the seconds left), `ApiError` 400 (no city rotation, or not active).
+
+## fingerprint_profiles
+
+TCP-fingerprint profiles a private proxy supports, and the current one.
+
+```python
+def fingerprint_profiles(id: int, /) -> FingerprintProfiles  # {"profiles": [str], "current": str | None}
+```
+
+```python
+profiles = client.client.fingerprint_profiles(id)
+print(profiles["profiles"], profiles["current"])
+```
+
+Errors: `ApiError` 400 `Provider doesn't support fingerprint.` (shared proxy or provider without fingerprints).
+
+## set_fingerprint
+
+Sets the TCP-fingerprint profile, or resets it to the provider default with `None`.
+
+```python
+def set_fingerprint(id: int, value: str | None, /) -> bool  # True
+```
+
+```python
+client.client.set_fingerprint(id, "Windows 7")
+client.client.set_fingerprint(id, None)
+```
+
+Errors: `ValidationError` (`Invalid fingerprint value.`), `ApiError` 400 (not active, provider error).
+
+## rotate
+
+Queues an IP rotation of the proxy. Once per 120 s per proxy. Authorized by the proxy's rotation token, not by the API token: no `Authorization` header is sent.
+
+```python
+def rotate(token_or_url: str) -> bool  # True
+```
+
+Pass the whole `rotate_ip_url` or its `token` value. Anyone with that URL can rotate the IP: keep it secret.
+
+```python
+proxy = client.client.proxy(id)
+if proxy["rotate_ip_url"]:
+    client.client.rotate(proxy["rotate_ip_url"])
+```
+
+`True` means the rotation is queued, not done. Errors: `RateLimitError` (cooldown), `ApiError` 400 `Proxy expired or doesn't exist.`, `ValidationError` (a missing or malformed token).
+
+
+# Orders
+
+An order is a bought proxy; its `id` is the proxy `id` of the [Client API](https://on-org.github.io/onlineproxy-python-api/client).
+
+`Order`: `{id, proxy_id, user_id, login, password, protocol, host, port, ip_version, private, geo_country, geo_region, geo_city, geo_operator, rotate_ip_token, rotate_ip_freq, ip_rotated_at, city_rotation, rotate_city_freq, city_rotated_at, credentials_changed_at, credentials_change_seen_at, fingerprint, price, fee, income, bonus, prolong_period, prolong_status, prolong_order_id, period, batch_order_id, stop_at, created_at, updated_at}`. Money fields are decimal strings.
+
+All methods can raise `AuthError` (401, or 403 for another account's order), `NotFoundError`, `BannedError`, `RateLimitError` and `TransportError`.
+
+## list
+
+Your orders, newest first, 15 per page.
+
+```python
+def list(*, from_: str | None = None, to: str | None = None, page: int | None = None) -> Page
+```
+
+| Param         | Type  | Description                                                                                                                    |
+| ------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `from_`, `to` | `str` | Creation time bounds, inclusive (sent as `from` / `to`). Prefer ISO-8601 with an offset: a value without one is read as UTC+3. |
+| `page`        | `int` | From 1.                                                                                                                        |
+
+`Page`: `{data: [BuyerOrder], links: {first, last, prev, next}, meta: {current_page, from, last_page, links, path, per_page, to, total}}`. `BuyerOrder` is `Order` plus `proxy`, `cashback`, `debit_bonus_transaction`, `credit_bonus_transaction`.
+
+```python
+page = client.orders.list(page=1)
+print(f"{page['meta']['total']} orders")
+```
+
+## update
+
+Changes rotation intervals and auto-renewal; omitted arguments keep their values.
+
+```python
+def update(id: int, /, *, rotate_ip_freq: int | None = None, rotate_city_freq: Literal[0, 2, 8, 12, 24] | None = None, prolong_period: int | None = UNSET) -> Order
+```
+
+| Param              | Type                  | Description                                                                    |
+| ------------------ | --------------------- | ------------------------------------------------------------------------------ |
+| `rotate_ip_freq`   | `int`                 | Minutes, 0–60; `0` — off.                                                      |
+| `rotate_city_freq` | `0 | 2 | 8 | 12 | 24` | Hours; `0` — off.                                                              |
+| `prolong_period`   | `int | None`          | Auto-renewal period, days; `None` turns it off (omit the argument to keep it). |
+
+```python
+order = client.orders.update(id, prolong_period=30)
+```
+
+Errors: `ValidationError` (`The selected renewal period is not available.`, `Renewal is not available.`), `ApiError` 400 `Proxy expired.`.
+
+## rotate
+
+Queues an IP rotation. Once per 60 s per order.
+
+```python
+def rotate(id: int, /) -> OrderRotation  # {"rotate_ip_available_in": int}
+```
+
+```python
+wait = client.orders.rotate(id)["rotate_ip_available_in"]
+```
+
+Errors: `RateLimitError` (cooldown), `ApiError` 400 (no IP rotation, or not active).
+
+## credentials
+
+Current connection settings of an active order. 10 requests per minute per user.
+
+```python
+def credentials(id: int, /) -> Credentials  # {protocol, host, port, login, password}
+```
+
+```python
+creds = client.orders.credentials(id)
+print(f"{creds['login']}:{creds['password']}@{creds['host']}:{creds['port']}")
+```
+
+Errors: `ApiError` 400 `Order is not on sale`.
+
+## external_ip
+
+The IP address seen through the proxy. Can take about 10 s.
+
+```python
+def external_ip(id: int, /) -> ExternalIp  # {"ip": str}
+```
+
+```python
+ip = client.orders.external_ip(id)["ip"]
+```
+
+Errors: `ApiError` 400 (not active, IP not determined).
+
+## vpn_config
+
+Downloads the OpenVPN configuration of an active order whose provider supports it.
+
+```python
+def vpn_config(id: int, /) -> VpnConfig  # {"content_type": str, "filename": str | None, "bytes": bytes}
+```
+
+`content_type` is `text/plain` (a `config.ovpn`) or `application/zip`, depending on the provider.
+
+```python
+from pathlib import Path
+
+file = client.orders.vpn_config(id)
+Path(file["filename"] or "config.ovpn").write_bytes(file["bytes"])
+```
+
+Errors: `ApiError` 400 (not active, no VPN), `ApiError` 500 (invalid provider answer).
+
+## change_protocol
+
+Switches the proxy to another protocol, at most twice per order. Credentials or even the proxy may change: apply the `to` values.
+
+```python
+def change_protocol(id: int, protocol: Literal["http", "socks5"], /) -> ProtocolChange
+```
+
+`ProtocolChange`: `{id, order_id, changes: {protocol?, login?, password?, host?, port?, proxy_id?}, created_at, updated_at}`, each change `{"from": …, "to": …}`.
+
+```python
+changes = client.orders.change_protocol(id, "socks5")["changes"]
+```
+
+Errors: `ApiError` 400 `Protocol change is not available.`, `RateLimitError` (a change in progress, `retry_after=None`), `ValidationError`.
+
+## recover
+
+Queues a recovery of a non-working private proxy: health check, reboot, check again and, with `replace_allowed`, a replacement.
+
+```python
+def recover(id: int, /, *, replace_allowed: bool) -> ProxyRecovery
+```
+
+`ProxyRecovery`: `{id, order_id, replace_allowed, state, precheck, reboot, postcheck, replace, replace_changes, status, ticket_id, available_in, created_at, updated_at}`. `status` is `None` while in progress.
+
+```python
+recovery = client.orders.recover(id, replace_allowed=False)
+```
+
+Errors: `ApiError` 400 `Recovery is not supported.` / `Order is not on sale`, `RateLimitError` (the previous recovery is not finished, or the reboot interval).
+
+## recovery
+
+A recovery; poll it until `status` is not `None`.
+
+```python
+def recovery(recovery_id: int, /) -> ProxyRecovery
+```
+
+```python
+status = client.orders.recovery(7)["status"]
+```
+
+Errors: `NotFoundError` `ProxyRecovery not found.`.
+
+## feedback
+
+Creates the order feedback, or updates it; omitted arguments keep their values.
+
+```python
+def feedback(id: int, /, *, rating: bool | None = None, review: str | None = None) -> Feedback
+```
+
+`Feedback`: `{id, order_id, rating, review, created_at, updated_at}`. `review` is 4–255 characters.
+
+```python
+client.orders.feedback(id, rating=True, review="Stable and fast")
+```
+
+Errors: `ValidationError`.
+
+
+# Sale
+
+The sale part of the cabinet API (`https://onlineproxy.io/api/v1`). Prices are grouped into pools: one per period, country, type and price. Buy at a pool `price` exactly.
+
+`OrderFilter`: `{"geo_country"?, "geo_region"?, "geo_city"?, "geo_operator"?, "type"?, "protocol"?, "city_rotation"?}` — lists (empty = any) plus a boolean. The server echoes stored filters as `SaleFilters` (`{"geo_country": [], …, "city_rotation": False}`, every key present).
+
+All methods except `catalog` and `countries` need a token and can raise `AuthError`, `BannedError`, `RateLimitError` (120 requests per minute) and `TransportError`.
+
+## catalog
+
+Public price overview per country. No token needed.
+
+```python
+def catalog() -> list[CatalogItem]
+```
+
+`CatalogItem`: `{country, types: [{"type": "shared", price}, {"type": "private", price}], periods: [{period: 1 | 7 | 30, types}]}`. `price` is `None` when not in stock.
+
+```python
+catalog = client.sale.catalog()
+```
+
+## countries
+
+Country codes enabled for the catalog, sorted. No token needed. Not the list of countries in stock.
+
+```python
+def countries() -> list[str]
+```
+
+```python
+codes = client.sale.countries()  # ['AD', 'AE', …]
+```
+
+## pools
+
+Sale pools with the stock at each price.
+
+```python
+def pools(filters: ProxyFilter | None = None, *, period: Literal[1, 7, 14, 30] | None = None, city_rotation: bool | None = None) -> list[Pool]
+```
+
+`Pool`: `{filters: {geo_country, type}, count, price, period}`.
+
+```python
+pools = client.sale.pools({"geo_country": ["DE"]}, period=7)
+```
+
+Errors: `ValidationError`.
+
+## offer
+
+What `count` purchases of a pool would get. Here `filters["type"]` is a single value.
+
+```python
+def offer(*, filters: OfferFilter, period: Literal[1, 7, 14, 30], price: str, count: int) -> Offer
+```
+
+| Param     | Type              | Description                                                          |
+| --------- | ----------------- | -------------------------------------------------------------------- |
+| `filters` | `OfferFilter`     | `OrderFilter` with a required single `"type": "private" | "shared"`. |
+| `period`  | `1 | 7 | 14 | 30` | Days.                                                                |
+| `price`   | `str`             | A pool price.                                                        |
+| `count`   | `int`             | 1–10.                                                                |
+
+`Offer`: `{geo_city: [str], geo_operator: [str], rotate: {configurable, freq} | None, network: ["3g" | "4g" | "5g"], vpn, fingerprint_supported}`.
+
+```python
+offer = client.sale.offer(filters={"type": "shared", "geo_country": ["US"]}, period=7, price="5.00", count=2)
+```
+
+Errors: `ApiError` 400 `No proxies available to order` (no pool at this price or not enough stock), `ValidationError`.
+
+## order_many
+
+Buys one proxy from a pool and debits the balance (bonus balance first, up to 30 % of the price). Synchronous: returns the created order. The name is kept for parity with the other SDKs.
+
+```python
+def order_many(*, period: Literal[1, 7, 14, 30], price: str, filters: OrderFilter | None = None, proxy_id: int | None = None, referrer_shop_id: str | None = None) -> Order
+```
+
+| Param                          | Type          | Description                                           |
+| ------------------------------ | ------------- | ----------------------------------------------------- |
+| `filters`                      | `OrderFilter` | Pool filters.                                         |
+| `period`, `price`              |               | The pool's period and exact price.                    |
+| `proxy_id`, `referrer_shop_id` | `int`, `str`  | Showcase purchase of a seller's proxy: both together. |
+
+```python
+order = client.sale.order_many(filters={"geo_country": ["DE"]}, period=1, price="2.50")
+```
+
+Errors: `ApiError` 400 `Insufficient funds.` / `No proxies available to order`, `ApiError` with `status` 200 for a billing error (`Payment not found!`), `ValidationError`.
+
+## batch_order
+
+Queues the purchase of 2–10 proxies from one pool. A background job buys them; the created orders carry `batch_order_id`.
+
+```python
+def batch_order(*, period: Literal[1, 7, 14, 30], price: str, count: int, filters: OrderFilter | None = None) -> BatchOrder
+```
+
+`BatchOrder`: `{id, user_id, filters, period, price, count, status, created_at, updated_at}`; `status` is `new` in this answer.
+
+```python
+batch = client.sale.batch_order(filters={"geo_country": ["US"]}, period=7, price="5.00", count=3)
+```
+
+Errors: `ApiError` 400 `Insufficient funds.` / `No proxies available to order`, `ApiError` status 200 (billing), `ValidationError`.
+
+## subscribe
+
+E-mail notification once matching proxies are in stock.
+
+```python
+def subscribe(*, email: str, filters: OrderFilter | None = None, period: Literal[1, 7, 14, 30] | None = None) -> Subscription
+```
+
+An identical open subscription is returned unchanged. `Subscription`: `{id, user_id, email, filters, period, check_at, satisfied_at, created_at, updated_at}`.
+
+```python
+sub = client.sale.subscribe(filters={"geo_country": ["FR"]}, email="me@example.com")
+```
+
+Errors: `ApiError` 400 `Proxy in stock` (buy instead), `RateLimitError` with `retry_after=None` at 25 subscriptions, `ValidationError`.
+
+## deferred_orders
+
+Your deferred orders, not paginated.
+
+```python
+def deferred_orders(*, status: DeferredOrderStatus | None = None, recent: bool | None = None) -> list[DeferredOrder]
+```
+
+`recent=True` — only those updated within 30 minutes. `status`: `new`, `pending`, `success`, `missing`, `low_balance`, `failed`, `expired`.
+
+```python
+pending = client.sale.deferred_orders(status="pending")
+```
+
+## create_deferred_order
+
+Saves a purchase to run after a balance top-up that references its id. No balance check, no debit now.
+
+```python
+def create_deferred_order(*, period: Literal[1, 7, 14, 30], price: str, filters: OrderFilter | None = None, proxy_id: int | None = None, referrer_shop_id: str | None = None) -> DeferredOrder
+```
+
+`DeferredOrder`: `{id, user_id, payment_order_id, shop_user_id, proxy_id, filters, period, price, test_allow_real, status, order_id, created_at, updated_at}`.
+
+```python
+deferred = client.sale.create_deferred_order(filters={"geo_country": ["DE"]}, period=30, price="40.00")
+```
+
+Errors: `ApiError` 400 `No proxies available to order` (no pool at this price), `ValidationError`.
+
+
+# Testing
+
+`MockOnlineProxy` is an in-process fake of the OnlineProxy API that ships with the package. It is a transport that answers like the real backend — same shapes, same statuses and messages, `Retry-After` on cooldowns — and keeps a balance, offers, orders and their rotation times. Your code talks to a normal `OnlineProxy` client, so nothing in it changes for tests. It is deterministic: ids, logins, ports and rotation tokens come from a counter, and time stands still until you call `advance_clock`.
+
+## Setup
+
+```python
+from onlineproxy import MockOnlineProxy
+
+mock = MockOnlineProxy(balance="10.00")
+client = mock.client()  # an OnlineProxy wired to the mock
+```
+
+```python
+MockOnlineProxy(
+    *,
+    api_key: str = "mock-key",
+    balance: str = "100.00",                 # USD
+    offers: Sequence[MockOffer] | None = None,  # replaces the defaults
+    clock: datetime | str | None = None,     # start time, default 2026-01-01T00:00:00Z
+)
+```
+
+| Option    | Default                             | Description                                                                                                 |
+| --------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `api_key` | `"mock-key"`                        | Token the mock accepts. `mock.client()` uses it; `mock.client(api_key="x")` tests a wrong one (401).        |
+| `balance` | `"100.00"`                          | Starting balance, USD, a decimal string.                                                                    |
+| `offers`  | DE private and US shared, see below | What is on sale.                                                                                            |
+| `clock`   | `2026-01-01T00:00:00Z`              | Start of the mock clock (an aware `datetime` or ISO-8601; naive = UTC); it moves only with `advance_clock`. |
+
+`MockOffer`: `{"country", "type", "operator", "city", "region"?, "protocol": ["http" | "socks5"], "prices": {period: "2.50"}, "stock", "city_rotation"?}`. Defaults:
+
+| country | type      | operator / city    | prices (1 / 7 / 30 days)   | stock | city rotation |
+| ------- | --------- | ------------------ | -------------------------- | ----- | ------------- |
+| `DE`    | `private` | Vodafone / Berlin  | `2.50` / `12.00` / `40.00` | 5     | yes           |
+| `US`    | `shared`  | Verizon / New York | `0.90` / `5.00` / `18.00`  | 5     | no            |
+
+`mock.client(api_key=None, base_url=..., lang=None, timeout=30)` takes the usual [client options](https://on-org.github.io/onlineproxy-python-api/#client-options) except `transport`. To build the client yourself, pass `mock.transport` as `transport`; any `base_url` works:
+
+```python
+from onlineproxy import MockOnlineProxy, OnlineProxy
+
+mock = MockOnlineProxy()
+client = OnlineProxy("mock-key", transport=mock.transport)
+```
+
+## A full example
+
+Buy a proxy, rotate its IP, hit the 120-second cooldown, move the clock, rotate again. No sleeping: the cooldown follows the mock clock.
+
+```python
+import pytest
+
+from onlineproxy import MockOnlineProxy, RateLimitError
+
+
+def test_rotates_waits_out_the_cooldown_rotates_again() -> None:
+    mock = MockOnlineProxy(balance="10.00")
+    client = mock.client()
+
+    tariff = client.client.tariffs({"geo_country": ["DE"]})[0]
+    proxy = client.client.order(filters={"geo_country": ["DE"]}, period=tariff["period"], price=tariff["price"])
+    assert mock.balance() == "7.50"
+    url = proxy["rotate_ip_url"]
+    assert url is not None
+
+    client.client.rotate(url)
+    with pytest.raises(RateLimitError) as info:
+        client.client.rotate(url)
+    assert info.value.retry_after == 120
+
+    mock.advance_clock(120)
+    assert client.client.rotate(url) is True
+```
+
+## Errors
+
+`fail_next(status, body=None, *, path=None)` makes the next request (or the next one to `path`, relative to `/api/`) answer that status. Without a body it sends the server's default: `{"message": "Unauthenticated."}` for 401, `Too Many Attempts.` plus `Retry-After: 60` for 429, `Banned` for 456, `{message, errors: {}}` for 422. `fail_next(200, {"error": "WARNING_LOW_BALANCE"})` reproduces the billing answer the server sends with HTTP 200. `fail_next_transport(*, status=502, path=None)` makes the next request fail with a non-JSON body (`TransportError`).
+
+```python
+import pytest
+
+from onlineproxy import ApiError, BannedError, MockOnlineProxy, TransportError
+
+
+def test_maps_server_failures_to_typed_errors() -> None:
+    mock = MockOnlineProxy()
+    client = mock.client()
+
+    mock.fail_next(456)
+    with pytest.raises(BannedError):
+        client.client.balance()
+
+    mock.fail_next(200, {"error": "WARNING_LOW_BALANCE"}, path="v1/sale/order")
+    with pytest.raises(ApiError) as info:
+        client.sale.order_many(period=1, price="2.50")
+    assert (info.value.status, info.value.message) == (200, "WARNING_LOW_BALANCE")
+
+    mock.fail_next_transport(status=503)
+    with pytest.raises(TransportError):
+        client.client.balance()
+
+    assert client.client.balance() == {"balance": "100.00"}  # one-shot
+```
+
+The state produces the real errors too: 401 `Unauthenticated.` without a valid token, 404 `Order not found.` for an unknown id, 422 with `errors` for invalid parameters, 400 `No proxies available to order` for a wrong price or no stock, `Low Balance` / `Insufficient funds.` when the balance is short, `Order is not on sale` / `Proxy expired.` for an expired order, 429 with `Retry-After` on the rotation cooldowns (token 120 s, order 60 s, city 180 s).
+
+## Inspecting requests
+
+`mock.requests` lists every request received: `MockRequest(method, path, query, body, headers)`, `path` relative to `/api/`, repeated query keys (`geo_country[]`) as lists, header names lowercase.
+
+```python
+from onlineproxy import MockOnlineProxy
+
+
+def test_sends_filters_with_brackets() -> None:
+    mock = MockOnlineProxy()
+    mock.client().client.tariffs({"geo_country": ["DE", "US"]})
+
+    request = mock.requests[0]
+    assert (request.method, request.path) == ("GET", "client/v1/tariffs")
+    assert request.query == {"geo_country[]": ["DE", "US"]}
+    assert request.headers["authorization"] == "Bearer mock-key"
+```
+
+## Control API
+
+| Member                                          | Description                                                 |
+| ----------------------------------------------- | ----------------------------------------------------------- |
+| `client(**options)`                             | A normal `OnlineProxy` wired to the mock.                   |
+| `transport`                                     | The fake transport.                                         |
+| `set_balance(amount)` / `balance()`             | Set / read the balance, a decimal string.                   |
+| `add_offer(offer)`                              | Put an offer on sale.                                       |
+| `set_stock(country, type, n)`                   | Set the stock of an offer; `ValueError` for an unknown one. |
+| `advance_clock(seconds)`                        | Move time forward: cooldowns run down, orders expire.       |
+| `expire(order_id)`                              | The order ends now.                                         |
+| `fail_next(status, body=None, *, path=None)`    | The next request answers that status and body.              |
+| `fail_next_transport(*, status=502, path=None)` | The next request fails with a non-JSON body.                |
+| `orders()`                                      | Copies of the bought orders (`MockOrder`), for assertions.  |
+| `requests`                                      | Log of the requests received.                               |
+| `reset()`                                       | Back to the constructor's state (balance, offers, clock).   |
+
+## What the mock does
+
+- **Client API**: `filters` lists the values of offers in stock (`geo_country` arrives as an object with numeric keys when there are more than two countries, as on the server — the client normalizes it); `tariffs` gives the minimum price per period; `order` takes the exact minimum price, charges the balance and lowers the stock; `proxies` splits active and expired by the clock; `update_proxy` validates the frequencies; fingerprints work on private proxies only.
+- **Sale**: `catalog`, `countries`, `pools` and `offer` are derived from the offers; `order_many` buys at an exact pool price; `batch_order` buys all `count` at once or answers 400; showcase purchases (`proxy_id`) are not modelled (422 `The proxy_id is invalid.`); subscriptions and deferred orders are stored (deferred ones stay `new`: nothing links them to a top-up).
+- **Orders**: paginated 15 per page with `links`/`meta`; `external_ip` is `192.0.2.<id mod 256>`; `vpn_config` is a `text/plain` `config.ovpn`; `change_protocol` switches protocol and port (at most twice); `recover` succeeds at once; `feedback` answers 201, then 200.
+- **Account**: `payment` amounts are numbers, bonus `None`; `check_balance` uses the money balance only; `periods` `[1, 7, 14, 30]`; `fee` 30 % / `0.30`.
+- Not imitated: the global rate limits (60/120 per minute), bonuses, reboot intervals of recoveries, another account's resources (403).
